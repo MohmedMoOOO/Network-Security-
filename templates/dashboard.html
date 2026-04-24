@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Dashboard</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<div class="container">
+    <h2>Dashboard</h2>
+
+    <button onclick="getProfile()">My Profile</button>
+    <button onclick="getPermissions()">My Permissions</button>
+    <button onclick="getUsers()">View Users</button>
+    <button class="logout" onclick="logout()">Logout</button>
+
+    <div class="card">
+        <div id="result">Choose an action...</div>
+    </div>
+</div>
+
+<script>
+function getProfile() {
+    fetch("/profile")
+    .then(res => res.json())
+    .then(data => {
+        document.getElementById("result").innerHTML =
+            "<b>Message:</b> " + data.message + "<br>" +
+            "<b>User:</b> " + data.user + "<br>" +
+            "<b>Role:</b> " + data.role;
+    });
+}
+
+function getPermissions() {
+    fetch("/my_permissions")
+    .then(res => res.json())
+    .then(data => {
+        document.getElementById("result").innerHTML =
+            "<b>User:</b> " + data.user + "<br>" +
+            "<b>Role:</b> " + data.role + "<br>" +
+            "<b>Permissions:</b> " + data.permissions.join(", ");
+    });
+}
+
+function getUsers() {
+    fetch("/users")
+    .then(res => res.json())
+    .then(data => {
+        if (data.users) {
+            let output = "<h3>Users</h3>";
+
+            data.users.forEach(user => {
+                output += `
+                    <div class="card">
+                        <p><b>Email:</b> ${user.username}</p>
+                        <p><b>Role:</b> ${user.role}</p>
+                        <button class="logout" onclick="deleteUser('${user.username}')">
+                            Delete
+                        </button>
+                    </div>
+                `;
+            });
+
+            document.getElementById("result").innerHTML = output;
+        } else {
+            document.getElementById("result").innerText = data.message;
+        }
+    });
+}
+
+function deleteUser(username) {
+    fetch("/delete_user/" + username, {
+        method: "DELETE"
+    })
+    .then(res => res.json())
+    .then(data => {
+        alert(data.message);
+        getUsers();
+    });
+}
+
+function logout() {
+    fetch("/logout")
+    .then(() => {
+        window.location.href = "/login_page";
+    });
+}
+</script>
+
+</body>
+</html>
