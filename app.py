@@ -6,6 +6,7 @@ from flask_session import Session
 from pymongo import MongoClient
 from cryptography.fernet import Fernet
 import bcrypt
+import hashlib
 import jwt
 import datetime
 import re
@@ -346,8 +347,26 @@ def dashboard():
         return redirect("/login_page")
 
     return render_template("dashboard.html")
+# =====================================================
+# Hashing Algorithms Demo Route
+# Shows different hashing algorithms for comparison
+# =====================================================
+@app.route("/hash_demo", methods=["POST"])
+def hash_demo():
 
+    text = request.json["text"]
 
+    md5_hash = hashlib.md5(text.encode()).hexdigest()
+    sha256_hash = hashlib.sha256(text.encode()).hexdigest()
+
+    bcrypt_hash = bcrypt.hashpw(text.encode(), bcrypt.gensalt()).decode()
+
+    return jsonify({
+        "original_text": text,
+        "MD5": md5_hash,
+        "SHA256": sha256_hash,
+        "bcrypt": bcrypt_hash
+    })
 # =====================================================
 # 19. Run Flask Server
 # =====================================================
