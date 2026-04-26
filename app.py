@@ -1,23 +1,24 @@
 # =====================================================
 # 1. Imports
 # =====================================================
-from flask import Flask, request, jsonify, session, render_template, redirect
-from flask_session import Session
+from flask import Flask, request, jsonify, render_template, redirect
 from pymongo import MongoClient
 from cryptography.fernet import Fernet
+from functools import wraps
 import bcrypt
-import hashlib
 import jwt
 import datetime
+import hashlib
 import re
 
 
 # =====================================================
 # 2. Security Keys
 # =====================================================
+SECRET_KEY = "supersecretkey"
 PEPPER = "mysupersecretpepper123"
 
-AES_KEY = Fernet.generate_key()
+AES_KEY = b"2mB4Z9wNm2l9Smz3z_3rj7SwD84cM3LNgFqF4QxPzC8="
 cipher = Fernet(AES_KEY)
 
 
@@ -25,10 +26,7 @@ cipher = Fernet(AES_KEY)
 # 3. Flask App Configuration
 # =====================================================
 app = Flask(__name__)
-app.config["SECRET_KEY"] = "supersecretkey"
-app.config["SESSION_TYPE"] = "filesystem"
-
-Session(app)
+app.config["SECRET_KEY"] = SECRET_KEY
 
 
 # =====================================================
@@ -54,15 +52,15 @@ permissions = {
 # 6. AES Encryption Functions
 # =====================================================
 def encrypt_data(data):
-    return cipher.encrypt(data.encode())
+    return cipher.encrypt(data.encode()).decode()
 
 
 def decrypt_data(encrypted_data):
-    return cipher.decrypt(encrypted_data).decode()
+    return cipher.decrypt(encrypted_data.encode()).decode()
 
 
 # =====================================================
-# 7. Input Validation Functions
+# 7. Validation Functions
 # =====================================================
 def is_valid_email(email):
     pattern = r"^[\w\.-]+@[\w\.-]+\.\w+$"
@@ -74,206 +72,309 @@ def is_valid_password(password):
 
 
 # =====================================================
-# 8. Signup Route
-# Creates a new user, hashes password, encrypts email,
-# stores user in database, and starts a session
+# 8. JWT Functions
+# =====================================================
+def create_access_token(email, role):
+    payload = {
+        "email": email,
+        "role": role,
+        "type": "access",
+        "exp": datetime.datetime.utcnow() + datetime.timedelta(minutes=5)
+    }
+
+    return jwt.encode(payload, SECRET_KEY, algorithm="HS256")
+
+
+def create_refresh_token(email):
+    payload = {
+        "email": email,
+        "type": "refresh",
+        "exp": datetime.datetime.utcnow() + datetime.timedelta(days=7)
+    }
+
+    return jwt.encode(payload, SECRET_KEY, algorithm="HS256")
+
+
+def hash_refresh_token(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+# =====================================================
+# 9. JWT Authentication Decorator
+# Protects routes using access token
+# =====================================================
+def token_required(f):
+    @wraps(f)
+    def decorated(*args, **kwargs):
+
+        token = request.cookies.get("access_token")
+
+        if not token:
+            return jsonify({"message": "Access token is missing"}), 401
+
+        try:
+            data = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
+
+            if data["type"] != "access":
+                return jsonify({"message": "Invalid token type"}), 401
+
+            current_user = users_collection.find_one({
+                "email": data["email"]
+            })
+
+            if not current_user:
+                return jsonify({"message": "User not found"}), 404
+
+        except:
+            return jsonify({"message": "Token is invalid or expired"}), 401
+
+        return f(current_user, *args, **kwargs)
+
+    return decorated
+
+
+# =====================================================
+# 10. Signup Route
+# Creates user, hashes password, encrypts email,
+# and generates JWT tokens
 # =====================================================
 @app.route("/signup", methods=["POST"])
 def signup():
+
     username = request.json["username"]
+    email = request.json["email"]
     password = request.json["password"]
     role = request.json.get("role", "student")
 
-    if not is_valid_email(username):
+    if not is_valid_email(email):
         return jsonify({"message": "Invalid email format"}), 400
 
     if not is_valid_password(password):
         return jsonify({"message": "Password must be at least 6 characters"}), 400
 
-    if users_collection.find_one({"username": username}):
+    if users_collection.find_one({"email": email}):
         return jsonify({"message": "User already exists"}), 400
 
     password_peppered = password + PEPPER
-    hashed = bcrypt.hashpw(password_peppered.encode(), bcrypt.gensalt())
+    hashed_password = bcrypt.hashpw(
+        password_peppered.encode(),
+        bcrypt.gensalt()
+    )
 
+    print("====================================")
     print("Original Password:", password)
     print("After Pepper:", password_peppered)
-    print("Hashed Password:", hashed)
+    print("Hashed Password:", hashed_password)
+    print("====================================")
 
     user = {
         "username": username,
-        "encrypted_email": encrypt_data(username),
-        "password": hashed,
-        "role": role
+        "email": email,
+        "encrypted_email": encrypt_data(email),
+        "password": hashed_password,
+        "role": role,
+        "refresh_token_hash": None
     }
 
     users_collection.insert_one(user)
 
-    new_user = users_collection.find_one({"username": username})
+    access_token = create_access_token(email, role)
+    refresh_token = create_refresh_token(email)
 
-    session["user_id"] = str(new_user["_id"])
-    session["username"] = new_user["username"]
-    session["role"] = new_user["role"]
+    users_collection.update_one(
+        {"email": email},
+        {"$set": {"refresh_token_hash": hash_refresh_token(refresh_token)}}
+    )
 
-    return jsonify({
+    response = jsonify({
         "message": "User created",
-        "role": role
+        "username": username,
+        "email": email,
+        "role": role,
+        "access_token": access_token,
+        "refresh_token": refresh_token
     })
+
+    response.set_cookie("access_token", access_token, httponly=True)
+    response.set_cookie("refresh_token", refresh_token, httponly=True)
+
+    return response
 
 
 # =====================================================
-# 9. Login Route
-# Checks user credentials, starts a session,
-# and generates access and refresh tokens
+# 11. Login Route
+# Checks credentials and generates JWT tokens
 # =====================================================
 @app.route("/login", methods=["POST"])
 def login():
-    username = request.json["username"]
+
+    email = request.json["email"]
     password = request.json["password"]
 
-    if not is_valid_email(username):
+    if not is_valid_email(email):
         return jsonify({"message": "Invalid email format"}), 400
 
-    user = users_collection.find_one({"username": username})
+    user = users_collection.find_one({"email": email})
 
     if user:
         password_peppered = password + PEPPER
 
         if bcrypt.checkpw(password_peppered.encode(), user["password"]):
-            session["user_id"] = str(user["_id"])
-            session["username"] = user["username"]
-            session["role"] = user["role"]
 
-            access_token = jwt.encode({
-                "username": user["username"],
-                "role": user["role"],
-                "exp": datetime.datetime.utcnow() + datetime.timedelta(minutes=5)
-            }, app.config["SECRET_KEY"], algorithm="HS256")
+            access_token = create_access_token(user["email"], user["role"])
+            refresh_token = create_refresh_token(user["email"])
 
-            refresh_token = jwt.encode({
-                "username": user["username"],
-                "exp": datetime.datetime.utcnow() + datetime.timedelta(days=7)
-            }, app.config["SECRET_KEY"], algorithm="HS256")
+            users_collection.update_one(
+                {"email": user["email"]},
+                {"$set": {"refresh_token_hash": hash_refresh_token(refresh_token)}}
+            )
 
-            return jsonify({
+            response = jsonify({
                 "message": "Login successful",
+                "username": user["username"],
+                "email": user["email"],
                 "role": user["role"],
                 "access_token": access_token,
                 "refresh_token": refresh_token
             })
 
+            response.set_cookie("access_token", access_token, httponly=True)
+            response.set_cookie("refresh_token", refresh_token, httponly=True)
+
+            return response
+
     return jsonify({"message": "Invalid credentials"}), 401
 
 
 # =====================================================
-# 10. Refresh Token Route
-# Generates a new access token using a valid refresh token
+# 12. Refresh Token Route
+# Uses refresh token to generate a new access token
 # =====================================================
 @app.route("/refresh", methods=["POST"])
 def refresh():
-    refresh_token = request.json["refresh_token"]
+
+    refresh_token = request.cookies.get("refresh_token")
+
+    if not refresh_token:
+        refresh_token = request.json.get("refresh_token")
+
+    if not refresh_token:
+        return jsonify({"message": "Refresh token is missing"}), 401
 
     try:
-        data = jwt.decode(
-            refresh_token,
-            app.config["SECRET_KEY"],
-            algorithms=["HS256"]
+        data = jwt.decode(refresh_token, SECRET_KEY, algorithms=["HS256"])
+
+        if data["type"] != "refresh":
+            return jsonify({"message": "Invalid token type"}), 401
+
+        user = users_collection.find_one({"email": data["email"]})
+
+        if not user:
+            return jsonify({"message": "User not found"}), 404
+
+        stored_hash = user.get("refresh_token_hash")
+        current_hash = hash_refresh_token(refresh_token)
+
+        if stored_hash != current_hash:
+            return jsonify({"message": "Refresh token revoked"}), 401
+
+        new_access_token = create_access_token(
+            user["email"],
+            user["role"]
         )
 
-        new_access_token = jwt.encode({
-            "username": data["username"],
-            "exp": datetime.datetime.utcnow() + datetime.timedelta(minutes=5)
-        }, app.config["SECRET_KEY"], algorithm="HS256")
-
-        return jsonify({
+        response = jsonify({
+            "message": "Access token refreshed",
             "access_token": new_access_token
         })
+
+        response.set_cookie("access_token", new_access_token, httponly=True)
+
+        return response
 
     except:
         return jsonify({"message": "Invalid or expired refresh token"}), 401
 
 
 # =====================================================
-# 11. Profile Route
-# Protected route for logged-in users
+# 13. Profile Route
+# Protected by JWT
 # =====================================================
 @app.route("/profile", methods=["GET"])
-def profile():
-    if "user_id" not in session:
-        return jsonify({"message": "Unauthorized"}), 401
+@token_required
+def profile(current_user):
 
     return jsonify({
         "message": "Welcome",
-        "user": session["username"],
-        "role": session["role"]
+        "username": current_user["username"],
+        "email": current_user["email"],
+        "role": current_user["role"]
     })
 
 
 # =====================================================
-# 12. Admin Route
-# RBAC route: only admin users can access
+# 14. Admin Route
+# RBAC: Only admin can access
 # =====================================================
 @app.route("/admin", methods=["GET"])
-def admin():
-    if "user_id" not in session:
-        return jsonify({"message": "Unauthorized"}), 401
+@token_required
+def admin(current_user):
 
-    if session["role"] != "admin":
+    if current_user["role"] != "admin":
         return jsonify({"message": "Access denied"}), 403
 
     return jsonify({
         "message": "Welcome Admin",
-        "user": session["username"]
+        "username": current_user["username"],
+        "email": current_user["email"]
     })
 
 
 # =====================================================
-# 13. Student Route
-# RBAC route: only student users can access
+# 15. Student Route
+# RBAC: Only student can access
 # =====================================================
 @app.route("/student", methods=["GET"])
-def student():
-    if "user_id" not in session:
-        return jsonify({"message": "Unauthorized"}), 401
+@token_required
+def student(current_user):
 
-    if session["role"] != "student":
+    if current_user["role"] != "student":
         return jsonify({"message": "Students only"}), 403
 
     return jsonify({
         "message": "Welcome Student",
-        "user": session["username"]
+        "username": current_user["username"],
+        "email": current_user["email"]
     })
 
 
 # =====================================================
-# 14. My Permissions Route
-# Shows the current user's role and permissions
+# 16. My Permissions Route
+# Shows current user's permissions
 # =====================================================
 @app.route("/my_permissions", methods=["GET"])
-def my_permissions():
-    if "user_id" not in session:
-        return jsonify({"message": "Unauthorized"}), 401
+@token_required
+def my_permissions(current_user):
 
-    role = session["role"]
+    role = current_user["role"]
 
     return jsonify({
-        "user": session["username"],
+        "username": current_user["username"],
+        "email": current_user["email"],
         "role": role,
         "permissions": permissions[role]
     })
 
 
 # =====================================================
-# 15. View Users Route
-# Permission-based route: only users with view_users
-# permission can access this route
+# 17. View Users Route
+# Permission-based authorization
 # =====================================================
 @app.route("/users", methods=["GET"])
-def view_users():
-    if "user_id" not in session:
-        return jsonify({"message": "Unauthorized"}), 401
+@token_required
+def view_users(current_user):
 
-    role = session["role"]
+    role = current_user["role"]
 
     if "view_users" not in permissions[role]:
         return jsonify({"message": "Permission denied"}), 403
@@ -281,55 +382,91 @@ def view_users():
     users = []
 
     for user in users_collection.find(
-        {"username": {"$ne": session["username"]}},
-        {"_id": 0, "password": 0, "encrypted_email": 0}
+        {"email": {"$ne": current_user["email"]}},
+        {
+            "_id": 0,
+            "password": 0,
+            "encrypted_email": 0,
+            "refresh_token_hash": 0
+        }
     ):
         users.append(user)
 
-    return jsonify({
-        "users": users
-    })
+    return jsonify({"users": users})
 
 
 # =====================================================
-# 16. Delete User Route
-# Permission-based route: only users with delete_user
-# permission can delete users
+# 18. Delete User Route
+# Only users with delete_user permission can delete
 # =====================================================
-@app.route("/delete_user/<username>", methods=["DELETE"])
-def delete_user(username):
-    if "user_id" not in session:
-        return jsonify({"message": "Unauthorized"}), 401
+@app.route("/delete_user/<email>", methods=["DELETE"])
+@token_required
+def delete_user(current_user, email):
 
-    role = session["role"]
+    role = current_user["role"]
 
     if "delete_user" not in permissions[role]:
         return jsonify({"message": "Permission denied"}), 403
 
-    result = users_collection.delete_one({"username": username})
+    result = users_collection.delete_one({"email": email})
 
     if result.deleted_count == 1:
         return jsonify({
             "message": "User deleted successfully",
-            "deleted_user": username
+            "deleted_user": email
         })
 
     return jsonify({"message": "User not found"}), 404
 
 
 # =====================================================
-# 17. Logout Route
-# Clears the session and logs the user out
+# 19. Hashing Algorithms Demo
+# Shows MD5, SHA256, and bcrypt in terminal
+# =====================================================
+@app.route("/hash_demo", methods=["POST"])
+def hash_demo():
+
+    text = request.json["text"]
+
+    md5_hash = hashlib.md5(text.encode()).hexdigest()
+    sha256_hash = hashlib.sha256(text.encode()).hexdigest()
+    bcrypt_hash = bcrypt.hashpw(text.encode(), bcrypt.gensalt()).decode()
+
+    print("====================================")
+    print("Original Text:", text)
+    print("MD5:", md5_hash)
+    print("SHA256:", sha256_hash)
+    print("bcrypt:", bcrypt_hash)
+    print("====================================")
+
+    return jsonify({
+        "message": "Hashing demo done - check terminal"
+    })
+
+
+# =====================================================
+# 20. Logout Route
+# Clears JWT cookies and revokes refresh token
 # =====================================================
 @app.route("/logout", methods=["GET"])
-def logout():
-    session.clear()
-    return jsonify({"message": "Logged out"})
+@token_required
+def logout(current_user):
+
+    users_collection.update_one(
+        {"email": current_user["email"]},
+        {"$set": {"refresh_token_hash": None}}
+    )
+
+    response = jsonify({"message": "Logged out"})
+
+    response.delete_cookie("access_token")
+    response.delete_cookie("refresh_token")
+
+    return response
 
 
 # =====================================================
-# 18. Frontend Pages
-# These routes render HTML pages
+# 21. Frontend Pages
 # =====================================================
 @app.route("/login_page")
 def login_page():
@@ -343,32 +480,26 @@ def signup_page():
 
 @app.route("/dashboard")
 def dashboard():
-    if "user_id" not in session:
+
+    token = request.cookies.get("access_token")
+
+    if not token:
+        return redirect("/login_page")
+
+    try:
+        data = jwt.decode(token, SECRET_KEY, algorithms=["HS256"])
+
+        if data["type"] != "access":
+            return redirect("/login_page")
+
+    except:
         return redirect("/login_page")
 
     return render_template("dashboard.html")
+
+
 # =====================================================
-# Hashing Algorithms Demo Route
-# Shows different hashing algorithms for comparison
-# =====================================================
-@app.route("/hash_demo", methods=["POST"])
-def hash_demo():
-
-    text = request.json["text"]
-
-    md5_hash = hashlib.md5(text.encode()).hexdigest()
-    sha256_hash = hashlib.sha256(text.encode()).hexdigest()
-
-    bcrypt_hash = bcrypt.hashpw(text.encode(), bcrypt.gensalt()).decode()
-
-    return jsonify({
-        "original_text": text,
-        "MD5": md5_hash,
-        "SHA256": sha256_hash,
-        "bcrypt": bcrypt_hash
-    })
-# =====================================================
-# 19. Run Flask Server
+# 22. Run Flask Server
 # =====================================================
 if __name__ == "__main__":
     app.run(debug=True)

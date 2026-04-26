@@ -26,7 +26,8 @@ function getProfile() {
     .then(data => {
         document.getElementById("result").innerHTML =
             "<b>Message:</b> " + data.message + "<br>" +
-            "<b>User:</b> " + data.user + "<br>" +
+            "<b>Username:</b> " + data.username + "<br>" +
+            "<b>Email:</b> " + data.email + "<br>" +
             "<b>Role:</b> " + data.role;
     });
 }
@@ -36,11 +37,13 @@ function getPermissions() {
     .then(res => res.json())
     .then(data => {
         document.getElementById("result").innerHTML =
-            "<b>User:</b> " + data.user + "<br>" +
+            "<b>Username:</b> " + data.username + "<br>" +
+            "<b>Email:</b> " + data.email + "<br>" +
             "<b>Role:</b> " + data.role + "<br>" +
             "<b>Permissions:</b> " + data.permissions.join(", ");
     });
 }
+
 
 function getUsers() {
     fetch("/users")
@@ -52,9 +55,10 @@ function getUsers() {
             data.users.forEach(user => {
                 output += `
                     <div class="card">
-                        <p><b>Email:</b> ${user.username}</p>
+                        <p><b>Username:</b> ${user.username}</p>
+                        <p><b>Email:</b> ${user.email}</p>
                         <p><b>Role:</b> ${user.role}</p>
-                        <button class="logout" onclick="deleteUser('${user.username}')">
+                        <button class="logout" onclick="deleteUser('${user.email}')">
                             Delete
                         </button>
                     </div>

@@ -9,7 +9,7 @@
 <div class="container">
     <h2>Network Security Login</h2>
 
-    <input id="username" placeholder="ُEmail">
+    <input id="email" placeholder="Email">
     <input id="password" type="password" placeholder="Password">
 
     <button onclick="login()">Login</button>
@@ -24,7 +24,7 @@ function login() {
         method: "POST",
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
-            username: document.getElementById("username").value,
+            email: document.getElementById("email").value,
             password: document.getElementById("password").value
         })
     })

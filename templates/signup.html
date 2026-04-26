@@ -9,7 +9,8 @@
 <div class="container">
     <h2>Create Account</h2>
 
-    <input id="username" placeholder="Email">
+    <input id="username" placeholder="Username">
+    <input id="email" placeholder="Email">
     <input id="password" type="password" placeholder="Password">
 
     <button onclick="signup()">Signup</button>
@@ -25,6 +26,7 @@ function signup() {
         headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
             username: document.getElementById("username").value,
+            email: document.getElementById("email").value,
             password: document.getElementById("password").value
         })
     })
